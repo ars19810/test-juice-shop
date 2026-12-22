@@ -20,6 +20,7 @@ import * as finale from 'finale-rest'
 import compression from 'compression'
 // @ts-expect-error FIXME due to non-existing type definitions for express-robots-txt
 import robots from 'express-robots-txt'
+import { registerDastBenchRoutes } from './routes/dastBench'
 import cookieParser from 'cookie-parser'
 import * as Prometheus from 'prom-client'
 import swaggerUi from 'swagger-ui-express'
@@ -357,7 +358,7 @@ function configureApp (app: ReturnType<typeof express>, seq: typeof sequelize) {
     }
     next()
   })
-
+registerDastBenchRoutes(app)
   /* HTTP request logging */
   const accessLogStream = getStream({
     filename: path.resolve('logs/access.log.%DATE%'),
