@@ -1,4 +1,7 @@
-import type { Express, Request, Response, NextFunction } from 'express'
+import express, { type Express, type Request, type Response, type NextFunction } from 'express'
+
+// Compiled from: package com.example; public class DastBench { public String config () { return "application.properties"; } }
+const DAST_CLASS = Buffer.from('yv66vgAAADQADgoAAgADBwAEDAAFAAYBABBqYXZhL2xhbmcvT2JqZWN0AQAGPGluaXQ+AQADKClWCAAIAQAWYXBwbGljYXRpb24ucHJvcGVydGllcwcACgEAFWNvbS9leGFtcGxlL0Rhc3RCZW5jaAEABENvZGUBAAZjb25maWcBABQoKUxqYXZhL2xhbmcvU3RyaW5nOwAhAAkAAgAAAAAAAgABAAUABgABAAsAAAARAAEAAQAAAAUqtwABsQAAAAAAAQAMAA0AAQALAAAADwABAAEAAAADEgewAAAAAAAA', 'base64')
 
 export function registerDastBenchRoutes (app: Express) {
   if (process.env.DAST_BENCH_MODE !== '1') return
@@ -24,7 +27,8 @@ export function registerDastBenchRoutes (app: Express) {
       <a href="/actuator/health">actuator</a>
       <a href="/WEB-INF/web.xml">web-inf</a>
       <a href="/dast-bench/php-cgi.php">php-cgi</a>
-      <a href="/.git/HEAD">hidden-file</a>
+      <a href="/.git/config">hidden-file</a>
+      <a href="/dast-bench/ua">user-agent</a>
       <a href="/dast-bench/spring4shell?probe=1">spring4shell</a>
       <script>
         fetch('/dast-bench/get-for-post', {
@@ -36,11 +40,10 @@ export function registerDastBenchRoutes (app: Express) {
     </body></html>`)
   })
 
-  app.get('/.env', (_req, res) => {
-    res.setHeader('Content-Type', 'application/octet-stream')
-    res.status(200).send(
-      '# DAST BENCHMARK ONLY\nAPP_ENV=benchmark\nDB_USER=dastbench\nDB_PASSWORD=not-a-real-secret\n'
-    )
+  // 40034: ZAP requests <dir>/.env and wants octet-stream (or no type), <= 500 chars
+  app.get(/\/\.env$/, (_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'application/octet-stream' })
+    res.end('# DAST BENCHMARK ONLY\nAPP_ENV=benchmark\nDB_USER=dastbench\nDB_PASSWORD=notarealsecret\n')
   })
 
   app.get('/.htaccess', (_req, res) => {
@@ -78,7 +81,7 @@ export function registerDastBenchRoutes (app: Express) {
     )
   })
 
-  app.get('/actuator/health', (_req, res) => {
+  app.get(/\/actuator\/health$/, (_req, res) => {
     res.type('application/json').status(200).send(JSON.stringify({
       status: 'UP',
       components: {
@@ -99,14 +102,18 @@ export function registerDastBenchRoutes (app: Express) {
     return res.status(200).json({ status: 'ok' })
   })
 
-  app.get('/.git/HEAD', (_req, res) => {
-    res.type('text/plain').status(200).send('ref: refs/heads/main\n')
+  // 40035: paths and marker strings taken from ZAP's hidden_files.json
+  app.get(/\/\.git\/config$/, (_req, res) => {
+    res.type('text/plain').send('[core]\n\trepositoryformatversion = 0\n')
   })
-  app.get('/CVS/Entries', (_req, res) => {
-    res.type('text/plain').status(200).send('/server.ts/1.1///\n')
+  app.get(/\/CVS\/root$/, (_req, res) => {
+    res.type('text/plain').send(':pserver:bench@dast-bench.local:/cvsroot\n')
   })
-  app.get('/_wpeprivate/config.json', (_req, res) => {
-    res.status(200).json({ benchmark: true, note: 'not a real secret' })
+
+  // 10104: response differs for the MSIE / bot user agents ZAP sends
+  app.get('/dast-bench/ua', (req, res) => {
+    const legacy = /MSIE|Trident|Googlebot|msnbot|Slurp|iPhone/.test(req.get('user-agent') ?? '')
+    res.type('html').send(`<html><body><p>${legacy ? 'legacy view' : 'standard view'}</p></body></html>`)
   })
 
   app.get('/dast-bench/get-for-post', (_req, res) => {
@@ -116,33 +123,27 @@ export function registerDastBenchRoutes (app: Express) {
     res.type('text/plain').status(200).send('DAST-BENCH-SAME-RESPONSE')
   })
 
-  app.all('/dast-bench/php-cgi.php', (req, res) => {
-    const raw = req.originalUrl.toLowerCase()
-    const sourceProbe =
-      raw.includes('?-s') ||
-      raw.includes('%2ds') ||
-      raw.includes('%ads')
+  // 20018 echoes back the marker from ZAP's payload; 20017 needs HTML-encoded PHP source.
+  // Nothing is executed.
+  app.all('/dast-bench/php-cgi.php', express.text({ type: () => true }), (req, res) => {
+    const query = req.originalUrl.split('?')[1]?.toLowerCase() ?? ''
 
-    if (sourceProbe) {
-      res.type('text/plain').status(200).send(
-        "<?php\n$x=0;\necho '<h1>DAST BENCH</h1>';\n?>"
-      )
+    if (query === '-s') {
+      res.type('html').send('<html><body><code>&lt;?php $x=0; echo &quot;DAST BENCH&quot;; ?&gt;</code></body></html>')
       return
     }
 
-    const looksLikeCgiRceProbe =
-      raw.includes('-d') ||
-      raw.includes('%2dd') ||
-      raw.includes('%add') ||
-      raw.includes('allow_url_include') ||
-      raw.includes('auto_prepend_file')
-
-    if (looksLikeCgiRceProbe) {
-      res.type('text/plain').status(200).send('DAST_CGI_RCE_EMULATED_OK')
-      return
+    if (req.method === 'POST' && query.includes('auto_prepend_file')) {
+      const body: unknown = req.body
+      const text = typeof body === 'string' ? body : Buffer.isBuffer(body) ? body.toString() : JSON.stringify(body ?? '')
+      const marker = /echo ([a-z0-9]{20})/.exec(text)?.[1]
+      if (marker !== undefined) {
+        res.type('text/plain').send(marker)
+        return
+      }
     }
 
-    res.type('text/html').status(200).send(
+    res.type('html').send(
       '<html><body><form method="post" action="/dast-bench/php-cgi.php">' +
       '<input name="x" value="1"><button>Submit</button></form></body></html>'
     )
@@ -155,10 +156,18 @@ export function registerDastBenchRoutes (app: Express) {
     )
   })
 
+  app.get('/WEB-INF/applicationContext.xml', (_req, res) => {
+    res.type('application/xml').send('<?xml version="1.0"?><beans></beans>')
+  })
+
+  // 10045: ZAP must be able to download and decompile the class named in web.xml
+  app.get('/WEB-INF/classes/com/example/DastBench.class', (_req, res) => {
+    res.type('application/octet-stream').send(DAST_CLASS)
+  })
+
   app.get('/WEB-INF/classes/application.properties', (_req, res) => {
     res.type('text/plain').status(200).send(
       'spring.application.name=dast-bench\nbenchmark.secret=not-a-real-secret\n'
     )
   })
 }
-
